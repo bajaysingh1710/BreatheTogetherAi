@@ -143,48 +143,6 @@ export function BreatheTogetherApp() {
   const [editTitle, setEditTitle] = useState("");
   const [editDesc, setEditDesc] = useState("");
 
-  const loadEnvironment = useCallback(
-    async (opts: { q?: string; lat?: number; lng?: number; name?: string }) => {
-      setEnvLoading(true);
-      setEnvError(null);
-      try {
-        const params = new URLSearchParams();
-        if (opts.q) {
-          params.set("q", opts.q);
-        } else if (opts.lat !== undefined && opts.lng !== undefined) {
-          params.set("lat", String(opts.lat));
-          params.set("lng", String(opts.lng));
-          if (opts.name) params.set("name", opts.name);
-        }
-        const res = await fetch(`/api/environment?${params.toString()}`);
-        const json = await res.json();
-        if (!res.ok) throw new Error(json.error ?? "Failed to fetch live data");
-        setEnvData(json);
-        setLocationName(json.locationName);
-        setCoordinates(json.coordinates);
-      } catch (err) {
-        setEnvError(
-          err instanceof Error
-            ? err.message
-            : "Live environmental provider unavailable"
-        );
-      } finally {
-        setEnvLoading(false);
-      }
-    },
-    []
-  );
-
-  const loadReports = useCallback(async () => {
-    try {
-      const res = await fetch("/api/reports");
-      const json = await res.json();
-      if (Array.isArray(json.reports)) setReports(json.reports);
-    } catch {
-      // ignore
-    }
-  }, []);
-
   const loadCommunity = useCallback(
     async (cat: string, lat: number, lng: number) => {
       try {
@@ -208,6 +166,53 @@ export function BreatheTogetherApp() {
     },
     []
   );
+
+  const loadEnvironment = useCallback(
+    async (opts: { q?: string; lat?: number; lng?: number; name?: string }) => {
+      setEnvLoading(true);
+      setEnvError(null);
+      try {
+        const params = new URLSearchParams();
+        if (opts.q) {
+          params.set("q", opts.q);
+        } else if (opts.lat !== undefined && opts.lng !== undefined) {
+          params.set("lat", String(opts.lat));
+          params.set("lng", String(opts.lng));
+          if (opts.name) params.set("name", opts.name);
+        }
+        const res = await fetch(`/api/environment?${params.toString()}`);
+        const json = await res.json();
+        if (!res.ok) throw new Error(json.error ?? "Failed to fetch live data");
+        setEnvData(json);
+        setLocationName(json.locationName);
+        setCoordinates(json.coordinates);
+        void loadCommunity(
+          categoryFilter,
+          json.coordinates.lat,
+          json.coordinates.lng
+        );
+      } catch (err) {
+        setEnvError(
+          err instanceof Error
+            ? err.message
+            : "Live environmental provider unavailable"
+        );
+      } finally {
+        setEnvLoading(false);
+      }
+    },
+    [categoryFilter, loadCommunity]
+  );
+
+  const loadReports = useCallback(async () => {
+    try {
+      const res = await fetch("/api/reports");
+      const json = await res.json();
+      if (Array.isArray(json.reports)) setReports(json.reports);
+    } catch {
+      // ignore
+    }
+  }, []);
 
   useEffect(() => {
     let cancelled = false;

@@ -261,6 +261,18 @@ export function BreatheAiPanel({
                 className="sr-only"
               />
             </label>
+            {imageBase64 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setImageBase64(null);
+                  setImageMimeType(null);
+                }}
+                className="rounded-xl border border-[#dce7dc] px-2.5 py-2 text-xs text-[#5c7262] hover:bg-[#f4f8f4]"
+              >
+                Clear Photo
+              </button>
+            )}
             <button
               type="submit"
               disabled={loading}
