@@ -52,19 +52,29 @@ export function ImpactDashboard({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  async function loadImpact() {
-    setLoading(true);
-    try {
-      const res = await fetch("/api/impact");
-      const json = await res.json();
-      setData(json);
-    } finally {
-      setLoading(false);
-    }
+  async function refreshImpact() {
+    const res = await fetch("/api/impact");
+    const json = await res.json();
+    setData(json);
+    setLoading(false);
   }
 
   useEffect(() => {
-    void loadImpact();
+    let cancelled = false;
+    fetch("/api/impact")
+      .then((res) => res.json())
+      .then((json) => {
+        if (!cancelled) {
+          setData(json);
+          setLoading(false);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [isAuthenticated]);
 
   async function handleLogSubmit(e: React.FormEvent) {
@@ -89,7 +99,7 @@ export function ImpactDashboard({
       const json = await res.json();
       if (!res.ok) throw new Error(json.error ?? "Failed to log impact");
       setTitle("");
-      await loadImpact();
+      await refreshImpact();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to log activity");
     } finally {

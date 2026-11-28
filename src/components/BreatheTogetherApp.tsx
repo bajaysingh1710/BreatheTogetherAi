@@ -5,6 +5,9 @@ import dynamic from "next/dynamic";
 import {
   AlertTriangle,
   Bot,
+  Camera,
+  CheckCircle2,
+  Clock,
   CloudFog,
   Compass,
   Flag,
@@ -13,6 +16,7 @@ import {
   LogOut,
   MapPin,
   Navigation,
+  Pencil,
   Plus,
   Route,
   Search,
@@ -48,12 +52,18 @@ const LeafletMap = dynamic(() => import("./LeafletMapClient"), {
 type ActiveTab = "home" | "env-map" | "community" | "breathe-ai" | "impact";
 
 interface CommunityPost extends MapCommunityPostItem {
-  user_id: string;
+  is_owner?: boolean;
+  can_moderate?: boolean;
   author_verified: boolean;
   expires_at: string;
   status: string;
   user_interested: boolean;
   image_data_url?: string | null;
+}
+
+interface CommunityReport extends MapReportItem {
+  is_owner?: boolean;
+  can_moderate?: boolean;
 }
 
 interface CommunityMatch {
@@ -100,7 +110,7 @@ export function BreatheTogetherApp() {
   const [showReportsOnMap, setShowReportsOnMap] = useState(true);
 
   // Community reports
-  const [reports, setReports] = useState<MapReportItem[]>([]);
+  const [reports, setReports] = useState<CommunityReport[]>([]);
   const [reportType, setReportType] = useState("smoke");
   const [reportSeverity, setReportSeverity] = useState("moderate");
   const [reportDesc, setReportDesc] = useState("");
@@ -124,9 +134,13 @@ export function BreatheTogetherApp() {
   const [postCategory, setPostCategory] = useState("environmental_activity");
   const [postTitle, setPostTitle] = useState("");
   const [postDesc, setPostDesc] = useState("");
+  const [postImageDataUrl, setPostImageDataUrl] = useState<string | null>(null);
   const [postExpiryHours, setPostExpiryHours] = useState(72);
   const [postError, setPostError] = useState<string | null>(null);
   const [postSuccess, setPostSuccess] = useState<string | null>(null);
+  const [editingPostId, setEditingPostId] = useState<string | null>(null);
+  const [editTitle, setEditTitle] = useState("");
+  const [editDesc, setEditDesc] = useState("");
 
   const loadEnvironment = useCallback(
     async (opts: { q?: string; lat?: number; lng?: number; name?: string }) => {
@@ -195,17 +209,42 @@ export function BreatheTogetherApp() {
   );
 
   useEffect(() => {
-    fetch("/api/auth/me")
-      .then((r) => r.json())
-      .then((d) => {
-        if (d.user) setUser(d.user);
-      })
-      .catch(() => {});
+    let cancelled = false;
 
-    void loadEnvironment({ lat: 28.6139, lng: 77.209, name: "New Delhi, India" });
-    void loadReports();
-    void loadCommunity("all", 28.6139, 77.209);
-  }, [loadCommunity, loadEnvironment, loadReports]);
+    Promise.all([
+      fetch("/api/auth/me").then((r) => r.json()).catch(() => ({})),
+      fetch("/api/environment?lat=28.6139&lng=77.209&name=New%20Delhi%2C%20India")
+        .then(async (r) => ({ ok: r.ok, data: await r.json() }))
+        .catch(() => ({ ok: false, data: null })),
+      fetch("/api/reports").then((r) => r.json()).catch(() => ({})),
+      fetch("/api/community").then((r) => r.json()).catch(() => ({})),
+      fetch("/api/community/match?lat=28.6139&lng=77.209")
+        .then((r) => r.json())
+        .catch(() => ({})),
+    ]).then(([authJson, envRes, repJson, postJson, matchJson]) => {
+      if (cancelled) return;
+      if (authJson?.user) setUser(authJson.user);
+      if (envRes.ok && envRes.data) {
+        setEnvData(envRes.data);
+        setLocationName(envRes.data.locationName);
+        setCoordinates(envRes.data.coordinates);
+      } else {
+        setEnvError(
+          envRes.data?.error ?? "Live environmental provider unavailable"
+        );
+      }
+      setEnvLoading(false);
+      if (Array.isArray(repJson?.reports)) setReports(repJson.reports);
+      if (Array.isArray(postJson?.posts)) setPosts(postJson.posts);
+      if (Array.isArray(matchJson?.matches)) setMatches(matchJson.matches);
+      if (matchJson?.meetupSuggestion)
+        setMeetupSuggestion(matchJson.meetupSuggestion);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   async function handleLogout() {
     await fetch("/api/auth/logout", { method: "POST" });
@@ -279,6 +318,13 @@ export function BreatheTogetherApp() {
     void loadReports();
   }
 
+  async function handleDeleteReport(reportId: string) {
+    await fetch(`/api/reports?id=${encodeURIComponent(reportId)}`, {
+      method: "DELETE",
+    });
+    void loadReports();
+  }
+
   async function handleCompareRoutes(e: React.FormEvent) {
     e.preventDefault();
     setRouteLoading(true);
@@ -304,6 +350,25 @@ export function BreatheTogetherApp() {
     }
   }
 
+  function handlePostImageUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
+      setPostError("Please upload a PNG, JPEG, or WebP image.");
+      return;
+    }
+    if (file.size > 300_000) {
+      setPostError("Community post image must be under 300 KB.");
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      setPostImageDataUrl(String(reader.result ?? ""));
+      setPostError(null);
+    };
+    reader.readAsDataURL(file);
+  }
+
   async function handleCreatePost(e: React.FormEvent) {
     e.preventDefault();
     if (!user) {
@@ -323,18 +388,70 @@ export function BreatheTogetherApp() {
         lng: coordinates.lng,
         areaName: locationName,
         expiryHours: postExpiryHours,
+        imageDataUrl: postImageDataUrl ?? undefined,
       }),
     });
     const json = await res.json();
     if (res.ok) {
       setPostTitle("");
       setPostDesc("");
+      setPostImageDataUrl(null);
       setPostSuccess(
         "Published to Community Map with approximate ~1km location privacy."
       );
       void loadCommunity(categoryFilter, coordinates.lat, coordinates.lng);
     } else {
       setPostError(json.error ?? "Could not publish post");
+    }
+  }
+
+  async function handleSavePostEdit(postId: string) {
+    const res = await fetch(`/api/community/${postId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "update",
+        title: editTitle,
+        description: editDesc,
+      }),
+    });
+    if (res.ok) {
+      setEditingPostId(null);
+      void loadCommunity(categoryFilter, coordinates.lat, coordinates.lng);
+    } else {
+      const json = await res.json();
+      setPostError(json.error ?? "Unable to update post");
+    }
+  }
+
+  async function handleCompleteAndLogImpact(post: CommunityPost) {
+    if (!user) {
+      setAuthModalOpen(true);
+      return;
+    }
+    const activityType =
+      post.category === "shared_travel"
+        ? "shared_travel"
+        : post.category === "request_offer"
+          ? "coordinated_shopping"
+          : post.category === "community_event"
+            ? "awareness_event"
+            : "cleanup_drive";
+
+    const res = await fetch("/api/impact", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        activityType,
+        title: post.title,
+        participantsCount: Math.max(2, post.interest_count + 1),
+        distanceKm: activityType === "shared_travel" ? 10 : 4,
+        postId: post.id,
+      }),
+    });
+    if (res.ok) {
+      setPostSuccess(`Logged "${post.title}" to Environmental Impact Tracker!`);
+      void loadCommunity(categoryFilter, coordinates.lat, coordinates.lng);
     }
   }
 
@@ -551,6 +668,47 @@ export function BreatheTogetherApp() {
         {/* HOME DASHBOARD */}
         {activeTab === "home" && (
           <div className="space-y-6">
+            {/* Proactive Alerts computed from live AQI, Fog & Observations */}
+            {((envData?.airQuality.aqi !== null &&
+              envData?.airQuality.aqi !== undefined &&
+              envData.airQuality.aqi > 150) ||
+              envData?.fogAndVisibility.fogRisk === "High" ||
+              reports.length > 0) && (
+              <section
+                aria-label="Proactive environmental alerts"
+                className="rounded-2xl border border-amber-200 bg-amber-50/90 p-4 text-xs text-amber-900 space-y-1"
+              >
+                <p className="flex items-center gap-1.5 font-semibold">
+                  <AlertTriangle className="h-4 w-4 text-amber-700" />
+                  Active Environmental &amp; Safety Alerts
+                </p>
+                <ul className="list-disc pl-5 space-y-0.5 text-amber-800">
+                  {envData?.airQuality.aqi !== null &&
+                    envData?.airQuality.aqi !== undefined &&
+                    envData.airQuality.aqi > 150 && (
+                      <li>
+                        Regional AQI is {envData.airQuality.aqi} (
+                        {envData.airQuality.category}). Reduce prolonged outdoor
+                        exertion.
+                      </li>
+                    )}
+                  {envData?.fogAndVisibility.fogRisk === "High" && (
+                    <li>
+                      High fog/low visibility (
+                      {envData.fogAndVisibility.visibilityMeters}m). Prioritize
+                      road safety over minor route AQI differences.
+                    </li>
+                  )}
+                  {reports.length > 0 && (
+                    <li>
+                      {reports.length} active community observation(s) reported
+                      near {locationName}.
+                    </li>
+                  )}
+                </ul>
+              </section>
+            )}
+
             <section className="grid grid-cols-1 lg:grid-cols-3 gap-4">
               {/* Air Quality Card (Purio-inspired) */}
               <article className="lg:col-span-2 rounded-2xl border border-[#dce7dc] bg-white p-5 shadow-xs">
@@ -621,6 +779,42 @@ export function BreatheTogetherApp() {
                 </div>
               </article>
             </section>
+
+            {/* 12-Hour Live AQI & Visibility Forecast (Purio-inspired) */}
+            {envData?.hourlyForecast && envData.hourlyForecast.length > 0 && (
+              <section className="rounded-2xl border border-[#dce7dc] bg-white p-5 shadow-xs space-y-3">
+                <div className="flex items-center justify-between">
+                  <h2 className="flex items-center gap-1.5 text-sm font-semibold text-[#14532d]">
+                    <Clock className="h-4 w-4" />
+                    12-Hour Air Quality &amp; Visibility Forecast
+                  </h2>
+                  <span className="text-[11px] text-[#5c7262]">
+                    Open-Meteo Hourly Model
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 sm:grid-cols-6 lg:grid-cols-12 gap-2">
+                  {envData.hourlyForecast.map((hr) => (
+                    <div
+                      key={hr.time}
+                      className="rounded-xl border border-[#e6efe6] bg-[#f8fbf8] p-2 text-center text-[11px]"
+                    >
+                      <p className="font-medium text-[#5c7262]">
+                        {hr.time.slice(11, 16)}
+                      </p>
+                      <p className="mt-1 font-bold text-[#122117]">
+                        {hr.aqi ?? "—"}
+                      </p>
+                      <p className="text-[10px] text-[#5c7262]">AQI</p>
+                      <p className="mt-1 text-[10px] text-[#35523e]">
+                        {hr.visibilityMeters !== null
+                          ? `${(hr.visibilityMeters / 1000).toFixed(1)}km`
+                          : "—"}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
 
             {/* Quick Actions & Highlights */}
             <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -733,6 +927,42 @@ export function BreatheTogetherApp() {
               routes={routeResult?.routes ?? []}
               recommendedRouteId={routeResult?.recommendedRouteId ?? null}
             />
+
+            {/* Map Legend */}
+            <div className="flex flex-wrap items-center gap-3 rounded-xl border border-[#dce7dc] bg-white px-4 py-2.5 text-[11px] text-[#4b6352]">
+              <span className="font-semibold text-[#122117]">Legend:</span>
+              {mapLayer === "aqi" ? (
+                <>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="h-2.5 w-2.5 rounded-full bg-[#16a34a]" /> Good (≤50)
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="h-2.5 w-2.5 rounded-full bg-[#ca8a04]" /> Moderate (51–100)
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="h-2.5 w-2.5 rounded-full bg-[#ea580c]" /> Sensitive (101–150)
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="h-2.5 w-2.5 rounded-full bg-[#dc2626]" /> Unhealthy (151+)
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="h-2.5 w-2.5 rounded-full bg-[#0284c7]" /> Low Fog Risk (≥2km)
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="h-2.5 w-2.5 rounded-full bg-[#d97706]" /> Moderate Fog (&lt;2km)
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="h-2.5 w-2.5 rounded-full bg-[#dc2626]" /> High Fog Hazard (&lt;500m)
+                  </span>
+                </>
+              )}
+              <span className="inline-flex items-center gap-1">
+                <span className="h-2.5 w-2.5 rounded-full bg-[#f59e0b]" /> Community Observation
+              </span>
+            </div>
 
             {/* Smart Route Comparison */}
             <section className="rounded-2xl border border-[#dce7dc] bg-white p-5 shadow-xs space-y-4">
@@ -918,14 +1148,26 @@ export function BreatheTogetherApp() {
                           Community Observation · {rep.area_name}
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => handleFlagReport(rep.id)}
-                        aria-label="Flag report"
-                        className="self-start rounded-lg p-1.5 text-amber-800 hover:bg-amber-100"
-                      >
-                        <Flag className="h-3.5 w-3.5" />
-                      </button>
+                      <div className="flex items-start gap-1">
+                        <button
+                          type="button"
+                          onClick={() => handleFlagReport(rep.id)}
+                          aria-label="Flag report"
+                          className="rounded-lg p-1.5 text-amber-800 hover:bg-amber-100"
+                        >
+                          <Flag className="h-3.5 w-3.5" />
+                        </button>
+                        {(rep.is_owner || rep.can_moderate) && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteReport(rep.id)}
+                            aria-label="Delete report"
+                            className="rounded-lg p-1.5 text-red-700 hover:bg-red-100"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </div>
                   ))
                 )}
@@ -1077,6 +1319,18 @@ export function BreatheTogetherApp() {
                   <option value={24}>Expires in 24 hours</option>
                   <option value={72}>Expires in 3 days</option>
                 </select>
+                <label className="flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-[#dce7dc] bg-[#f7faf7] px-3 py-2 text-xs font-medium text-[#14532d] hover:bg-[#eaf3ea]">
+                  <Camera className="h-3.5 w-3.5" />
+                  <span>
+                    {postImageDataUrl ? "Photo Attached ✓" : "Optional Photo (≤300KB)"}
+                  </span>
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    onChange={handlePostImageUpload}
+                    className="sr-only"
+                  />
+                </label>
                 <button
                   type="submit"
                   className="w-full rounded-xl bg-[#14532d] px-4 py-2 text-xs font-semibold text-white hover:bg-[#166534]"
@@ -1100,23 +1354,79 @@ export function BreatheTogetherApp() {
                     className="rounded-2xl border border-[#dce7dc] bg-white p-4 shadow-xs space-y-2"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="rounded-full bg-[#eef7ef] px-2.5 py-0.5 text-[11px] font-semibold capitalize text-[#14532d]">
-                        {post.category.replace("_", " ")}
-                      </span>
+                      <div className="flex items-center gap-2">
+                        <span className="rounded-full bg-[#eef7ef] px-2.5 py-0.5 text-[11px] font-semibold capitalize text-[#14532d]">
+                          {post.category.replace("_", " ")}
+                        </span>
+                        {post.status === "completed" && (
+                          <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-semibold text-white">
+                            Completed
+                          </span>
+                        )}
+                      </div>
                       <span className="text-[11px] text-[#5c7262]">
                         {post.area_name}
                       </span>
                     </div>
-                    <h4 className="text-sm font-semibold text-[#122117]">
-                      {post.title}
-                    </h4>
-                    <p className="text-xs text-[#4b6352]">{post.description}</p>
+
+                    {editingPostId === post.id ? (
+                      <div className="space-y-2 pt-1">
+                        <input
+                          type="text"
+                          aria-label="Edit post title"
+                          value={editTitle}
+                          onChange={(e) => setEditTitle(e.target.value)}
+                          className="w-full rounded-lg border border-[#dce7dc] px-2.5 py-1.5 text-xs"
+                        />
+                        <textarea
+                          rows={2}
+                          aria-label="Edit post description"
+                          value={editDesc}
+                          onChange={(e) => setEditDesc(e.target.value)}
+                          className="w-full rounded-lg border border-[#dce7dc] px-2.5 py-1.5 text-xs"
+                        />
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleSavePostEdit(post.id)}
+                            className="rounded-lg bg-[#14532d] px-3 py-1 text-xs font-semibold text-white"
+                          >
+                            Save
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingPostId(null)}
+                            className="rounded-lg border border-[#dce7dc] px-3 py-1 text-xs"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <>
+                        <h4 className="text-sm font-semibold text-[#122117]">
+                          {post.title}
+                        </h4>
+                        <p className="text-xs text-[#4b6352]">
+                          {post.description}
+                        </p>
+                      </>
+                    )}
+
+                    {post.image_data_url && (
+                      <img
+                        src={post.image_data_url}
+                        alt={`Community post image for ${post.title}`}
+                        className="max-h-48 w-full rounded-xl object-cover border border-[#dce7dc]"
+                      />
+                    )}
+
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
                       <span className="text-[11px] text-[#5c7262]">
                         By {post.author_name}
                         {post.author_verified ? " · Verified" : ""}
                       </span>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <button
                           type="button"
                           onClick={() => handleToggleInterest(post.id)}
@@ -1126,9 +1436,22 @@ export function BreatheTogetherApp() {
                               : "border border-[#14532d] text-[#14532d]"
                           }`}
                         >
-                          {post.user_interested ? "Interested ✓" : "Express Interest"}{" "}
+                          {post.user_interested
+                            ? "Interested ✓"
+                            : "Express Interest"}{" "}
                           ({post.interest_count})
                         </button>
+                        {post.is_owner && post.status === "active" && (
+                          <button
+                            type="button"
+                            onClick={() => handleCompleteAndLogImpact(post)}
+                            title="Mark completed and log to Impact Tracker"
+                            className="inline-flex items-center gap-1 rounded-lg bg-[#eef7ef] px-2.5 py-1 text-xs font-semibold text-[#14532d] hover:bg-[#dcf0de]"
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            <span>Log Impact</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => handleFlagPost(post.id)}
@@ -1137,9 +1460,20 @@ export function BreatheTogetherApp() {
                         >
                           <Flag className="h-3.5 w-3.5" />
                         </button>
-                        {user &&
-                          (user.id === post.user_id ||
-                            user.role === "moderator") && (
+                        {(post.is_owner || post.can_moderate) && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingPostId(post.id);
+                                setEditTitle(post.title);
+                                setEditDesc(post.description);
+                              }}
+                              aria-label="Edit post"
+                              className="rounded-lg p-1.5 text-[#14532d] hover:bg-[#eef7ef]"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
                             <button
                               type="button"
                               onClick={() => handleDeletePost(post.id)}
@@ -1148,7 +1482,8 @@ export function BreatheTogetherApp() {
                             >
                               <Trash2 className="h-3.5 w-3.5" />
                             </button>
-                          )}
+                          </>
+                        )}
                       </div>
                     </div>
                   </article>

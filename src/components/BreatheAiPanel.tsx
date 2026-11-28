@@ -69,6 +69,9 @@ export function BreatheAiPanel({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [response, setResponse] = useState<BreatheAiResponse | null>(null);
+  const [history, setHistory] = useState<
+    Array<{ question: string; mode: string; answer: string }>
+  >([]);
   const [cacheHeader, setCacheHeader] = useState<string | null>(null);
   const [reportMsg, setReportMsg] = useState<string | null>(null);
 
@@ -121,6 +124,10 @@ export function BreatheAiPanel({
       const data = await res.json();
       if (!res.ok) throw new Error(data.error ?? "Failed to reach Breathe AI");
       setResponse(data);
+      setHistory((prev) => [
+        { question: q, mode: data.mode, answer: data.answer },
+        ...prev.slice(0, 4),
+      ]);
       setCacheHeader(res.headers.get("X-Cache"));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Breathe AI error");
@@ -382,6 +389,23 @@ export function BreatheAiPanel({
             </ul>
           </div>
         </div>
+      )}
+
+      {history.length > 1 && (
+        <section className="rounded-2xl border border-[#dce7dc] bg-white p-4 shadow-xs space-y-2">
+          <h3 className="text-xs font-semibold uppercase tracking-wide text-[#4b6352]">
+            Recent Session Questions
+          </h3>
+          {history.slice(1).map((item, idx) => (
+            <div
+              key={idx}
+              className="rounded-xl bg-[#f7faf7] p-3 text-xs space-y-1"
+            >
+              <p className="font-semibold text-[#14532d]">{item.question}</p>
+              <p className="text-[#4b6352] line-clamp-2">{item.answer}</p>
+            </div>
+          ))}
+        </section>
       )}
     </div>
   );

@@ -69,11 +69,15 @@ export async function GET(req: NextRequest) {
       )
     : new Set<string>();
 
-  const posts = (rows as Array<Record<string, unknown>>).map((row) => ({
-    ...row,
-    author_verified: Boolean(row.author_verified),
-    user_interested: userInterests.has(String(row.id)),
-  }));
+  const posts = (rows as Array<Record<string, unknown>>).map(
+    ({ user_id, ...rest }) => ({
+      ...rest,
+      is_owner: Boolean(user && user.id === String(user_id)),
+      can_moderate: Boolean(user && user.role === "moderator"),
+      author_verified: Boolean(rest.author_verified),
+      user_interested: userInterests.has(String(rest.id)),
+    })
+  );
 
   return NextResponse.json({ posts });
 }

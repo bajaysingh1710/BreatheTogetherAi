@@ -29,7 +29,15 @@ export function AqiGauge({ aqi, category, pm25, pm10 }: AqiGaugeProps) {
 
   return (
     <div className="flex items-center gap-5">
-      <div className="relative h-36 w-36 shrink-0 flex items-center justify-center">
+      <div
+        role="img"
+        aria-label={
+          aqi !== null
+            ? `Air Quality Index ${aqi}, ${category}`
+            : "Air Quality Index unavailable"
+        }
+        className="relative h-36 w-36 shrink-0 flex items-center justify-center"
+      >
         <svg
           viewBox="0 0 140 140"
           className="h-full w-full -rotate-[225deg]"

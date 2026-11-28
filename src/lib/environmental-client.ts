@@ -18,6 +18,13 @@ export interface StationPoint {
   updatedAt: string;
 }
 
+export interface HourlyForecastPoint {
+  time: string;
+  aqi: number | null;
+  pm25: number | null;
+  visibilityMeters: number | null;
+}
+
 export interface EnvironmentalIntelligenceResponse {
   locationName: string;
   coordinates: Coordinates;
@@ -43,6 +50,7 @@ export interface EnvironmentalIntelligenceResponse {
     source: string;
     updatedAt: string;
   };
+  hourlyForecast: HourlyForecastPoint[];
   stations: StationPoint[];
 }
 
@@ -156,9 +164,17 @@ export async function geocodeLocation(
   };
 }
 
-async function fetchOpenMeteoPoint(lat: number, lng: number) {
-  const aqUrl = `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${lat}&longitude=${lng}&current=us_aqi,pm2_5,pm10,nitrogen_dioxide,ozone`;
-  const wxUrl = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lng}&current=temperature_2m,relative_humidity_2m,visibility,wind_speed_10m,weather_code`;
+async function fetchOpenMeteoPoint(
+  lat: number,
+  lng: number,
+  includeHourly = false
+) {
+  const aqUrl = `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${lat}&longitude=${lng}&current=us_aqi,pm2_5,pm10,nitrogen_dioxide,ozone${
+    includeHourly ? "&hourly=us_aqi,pm2_5&forecast_days=1" : ""
+  }`;
+  const wxUrl = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lng}&current=temperature_2m,relative_humidity_2m,visibility,wind_speed_10m,weather_code${
+    includeHourly ? "&hourly=visibility&forecast_days=1" : ""
+  }`;
 
   const [aqRes, wxRes] = await Promise.all([
     fetch(aqUrl, { cache: "no-store" }),
@@ -173,7 +189,12 @@ async function fetchOpenMeteoPoint(lat: number, lng: number) {
   }
 
   const [aqJson, wxJson] = await Promise.all([aqRes.json(), wxRes.json()]);
-  return { aq: aqJson?.current ?? {}, wx: wxJson?.current ?? {} };
+  return {
+    aq: aqJson?.current ?? {},
+    wx: wxJson?.current ?? {},
+    aqHourly: aqJson?.hourly ?? null,
+    wxHourly: wxJson?.hourly ?? null,
+  };
 }
 
 export async function fetchEnvironmentalIntelligence(
@@ -190,7 +211,9 @@ export async function fetchEnvironmentalIntelligence(
   ];
 
   const results = await Promise.allSettled(
-    offsets.map((pt) => fetchOpenMeteoPoint(lat + pt.dLat, lng + pt.dLng))
+    offsets.map((pt, idx) =>
+      fetchOpenMeteoPoint(lat + pt.dLat, lng + pt.dLng, idx === 0)
+    )
   );
 
   const centerResult = results[0];
@@ -263,6 +286,29 @@ export async function fetchEnvironmentalIntelligence(
   const centerWxCode =
     typeof center.wx.weather_code === "number" ? center.wx.weather_code : null;
 
+  const hourlyTimes: string[] = Array.isArray(center.aqHourly?.time)
+    ? center.aqHourly.time
+    : [];
+  const currentHourPrefix = new Date().toISOString().slice(0, 13);
+  const startIdx = Math.max(
+    0,
+    hourlyTimes.findIndex((t) => t >= currentHourPrefix)
+  );
+  const hourlyForecast: HourlyForecastPoint[] = hourlyTimes
+    .slice(startIdx, startIdx + 12)
+    .map((time, idx) => {
+      const i = startIdx + idx;
+      const aqiVal = center.aqHourly?.us_aqi?.[i];
+      const pm25Val = center.aqHourly?.pm2_5?.[i];
+      const visVal = center.wxHourly?.visibility?.[i];
+      return {
+        time,
+        aqi: typeof aqiVal === "number" ? Math.round(aqiVal) : null,
+        pm25: typeof pm25Val === "number" ? Number(pm25Val.toFixed(1)) : null,
+        visibilityMeters: typeof visVal === "number" ? Math.round(visVal) : null,
+      };
+    });
+
   return {
     locationName: locationName ?? `${lat.toFixed(3)}, ${lng.toFixed(3)}`,
     coordinates: { lat, lng },
@@ -309,6 +355,7 @@ export async function fetchEnvironmentalIntelligence(
       source: "Open-Meteo Weather Forecast API",
       updatedAt: center.wx.time ?? nowIso,
     },
+    hourlyForecast,
     stations,
   };
 }

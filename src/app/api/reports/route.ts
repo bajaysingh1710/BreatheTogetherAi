@@ -2,8 +2,18 @@ import crypto from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getDb } from "@/lib/db";
-import { requireAuthenticatedUser, roundApproxCoordinate } from "@/lib/auth";
-import { isAppError, NotFoundError, ValidationError } from "@/lib/errors";
+import {
+  getCurrentUser,
+  requireAuthenticatedUser,
+  roundApproxCoordinate,
+} from "@/lib/auth";
+import {
+  AppError,
+  isAppError,
+  NotFoundError,
+  ValidationError,
+} from "@/lib/errors";
+import { logError } from "@/lib/logger";
 
 const CreateReportSchema = z.object({
   reportType: z.enum([
@@ -27,9 +37,10 @@ const FlagReportSchema = z.object({
 });
 
 export async function GET() {
+  const user = await getCurrentUser();
   const db = getDb();
   const nowIso = new Date().toISOString();
-  const reports = db
+  const rows = db
     .prepare(
       `SELECT id, user_id, author_name, report_type, severity, description,
               approx_lat, approx_lng, area_name, status, flag_count, expires_at, created_at
@@ -38,7 +49,13 @@ export async function GET() {
        ORDER BY created_at DESC
        LIMIT 50`
     )
-    .all(nowIso);
+    .all(nowIso) as Array<Record<string, unknown>>;
+
+  const reports = rows.map(({ user_id, ...rest }) => ({
+    ...rest,
+    is_owner: Boolean(user && user.id === String(user_id)),
+    can_moderate: Boolean(user && user.role === "moderator"),
+  }));
 
   return NextResponse.json({
     observationType: "Community Observation (Not Official Sensor Data)",
@@ -102,6 +119,9 @@ export async function POST(req: NextRequest) {
     if (isAppError(err)) {
       return NextResponse.json({ error: err.message }, { status: err.statusCode });
     }
+    logError("Failed to create community observation", {
+      error: err instanceof Error ? err.message : "unknown",
+    });
     return NextResponse.json(
       { error: "Failed to submit community observation" },
       { status: 500 }
@@ -153,6 +173,42 @@ export async function PATCH(req: NextRequest) {
     if (isAppError(err)) {
       return NextResponse.json({ error: err.message }, { status: err.statusCode });
     }
+    logError("Failed to flag community observation", {
+      error: err instanceof Error ? err.message : "unknown",
+    });
     return NextResponse.json({ error: "Failed to flag report" }, { status: 500 });
+  }
+}
+
+export async function DELETE(req: NextRequest) {
+  try {
+    const user = await requireAuthenticatedUser();
+    const id = req.nextUrl.searchParams.get("id");
+    if (!id) {
+      throw new ValidationError("Missing id", "Report id query param required");
+    }
+
+    const db = getDb();
+    const existing = db
+      .prepare("SELECT id, user_id FROM community_reports WHERE id = ?")
+      .get(id) as { id: string; user_id: string } | undefined;
+
+    if (!existing) {
+      throw new NotFoundError("Report not found");
+    }
+    if (existing.user_id !== user.id && user.role !== "moderator") {
+      throw new AppError("Only the author or a moderator can delete this report.", 403);
+    }
+
+    db.prepare("DELETE FROM community_reports WHERE id = ?").run(id);
+    return NextResponse.json({ deleted: true });
+  } catch (err) {
+    if (isAppError(err)) {
+      return NextResponse.json({ error: err.message }, { status: err.statusCode });
+    }
+    logError("Failed to delete community observation", {
+      error: err instanceof Error ? err.message : "unknown",
+    });
+    return NextResponse.json({ error: "Failed to delete report" }, { status: 500 });
   }
 }
