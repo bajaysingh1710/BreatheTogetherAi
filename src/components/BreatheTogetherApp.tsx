@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import dynamic from "next/dynamic";
+import Image from "next/image";
 import {
   AlertTriangle,
   Bot,
@@ -1414,9 +1415,12 @@ export function BreatheTogetherApp() {
                     )}
 
                     {post.image_data_url && (
-                      <img
+                      <Image
                         src={post.image_data_url}
                         alt={`Community post image for ${post.title}`}
+                        width={640}
+                        height={320}
+                        unoptimized
                         className="max-h-48 w-full rounded-xl object-cover border border-[#dce7dc]"
                       />
                     )}

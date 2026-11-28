@@ -35,5 +35,9 @@
     "tailwindcss": "4.3.3",
     "ts-jest": "^29.4.15",
     "typescript": "^5"
+  },
+  "allowScripts": {
+    "@parcel/watcher@2.6.0": true,
+    "protobufjs@7.6.6": true
   }
 }
