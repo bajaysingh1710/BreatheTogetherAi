@@ -25,7 +25,10 @@ const securityHeaders = [
       "font-src 'self' *.gstatic.com",
       "object-src 'none'",
       "base-uri 'self'",
-      "upgrade-insecure-requests",
+      ...(process.env.NODE_ENV === "production" &&
+      process.env.NEXT_PUBLIC_APP_URL?.startsWith("https://")
+        ? ["upgrade-insecure-requests"]
+        : []),
     ].join("; "),
   },
 ];

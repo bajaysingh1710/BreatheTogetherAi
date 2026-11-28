@@ -1,10 +1,41 @@
 import { DatabaseSync } from "node:sqlite";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
-import { logInfo } from "./logger";
+import { logInfo, logWarn } from "./logger";
 
 let dbInstance: DatabaseSync | null = null;
+let resolvedStorageMode: "local-disk" | "ephemeral-tmp" | "custom" = "local-disk";
+
+export function getDbStorageMode(): string {
+  return resolvedStorageMode;
+}
+
+function resolveWritableDbPath(): string {
+  if (process.env.DATABASE_PATH?.trim()) {
+    resolvedStorageMode = "custom";
+    return process.env.DATABASE_PATH.trim();
+  }
+
+  const preferredDir = path.join(process.cwd(), "data");
+  const isServerless = Boolean(process.env.VERCEL || process.env.K_SERVICE);
+
+  if (!isServerless) {
+    try {
+      fs.mkdirSync(preferredDir, { recursive: true });
+      fs.accessSync(preferredDir, fs.constants.W_OK);
+      resolvedStorageMode = "local-disk";
+      return path.join(preferredDir, "breathe-together.db");
+    } catch {
+      // Fall through to tmpdir if project directory is read-only
+    }
+  }
+
+  resolvedStorageMode = "ephemeral-tmp";
+  logWarn("Using ephemeral /tmp SQLite storage (configure DATABASE_PATH or Postgres for persistent serverless storage)");
+  return path.join(os.tmpdir(), "breathe-together.db");
+}
 
 function hashPasswordSync(password: string): string {
   const salt = crypto.randomBytes(16).toString("hex");
@@ -17,8 +48,7 @@ export function getDb(customPath?: string): DatabaseSync {
     return dbInstance;
   }
 
-  const dbPath =
-    customPath ?? path.join(process.cwd(), "data", "breathe-together.db");
+  const dbPath = customPath ?? resolveWritableDbPath();
 
   if (dbPath !== ":memory:") {
     fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -26,7 +56,11 @@ export function getDb(customPath?: string): DatabaseSync {
 
   const db = new DatabaseSync(dbPath);
   db.exec("PRAGMA foreign_keys = ON;");
-  db.exec("PRAGMA journal_mode = WAL;");
+  try {
+    db.exec("PRAGMA journal_mode = WAL;");
+  } catch {
+    // WAL may not be supported on some ephemeral/network filesystems
+  }
 
   const migrationPath = path.join(
     process.cwd(),

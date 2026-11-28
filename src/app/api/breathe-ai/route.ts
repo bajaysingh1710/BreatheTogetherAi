@@ -14,9 +14,9 @@ import {
   hashCacheInput,
   setCachedResponse,
 } from "@/lib/cache";
-import { isAppError, ValidationError } from "@/lib/errors";
+import { GenerationError, isAppError, ValidationError } from "@/lib/errors";
 import { sanitizeForPrompt } from "@/lib/sanitize";
-import { logWarn } from "@/lib/logger";
+import { logError, logWarn } from "@/lib/logger";
 
 const BreatheAiRequestSchema = z.object({
   message: z.string().trim().min(2).max(500),
@@ -117,40 +117,50 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // 2. Backend Retrieval: Active Community Posts & Reports
-    const db = getDb();
-    const nowIso = new Date().toISOString();
-    const communityPosts = db
-      .prepare(
-        `SELECT id, category, title, description, area_name
-         FROM community_posts
-         WHERE status = 'active' AND expires_at > ?
-         ORDER BY created_at DESC LIMIT 8`
-      )
-      .all(nowIso) as Array<{
+    // 2. Backend Retrieval: Active Community Posts & Reports (isolated so DB errors never break AI)
+    let communityPosts: Array<{
       id: string;
       category: string;
       title: string;
       description: string;
       area_name: string;
-    }>;
-
-    const communityReports = db
-      .prepare(
-        `SELECT id, report_type, severity, description, area_name
-         FROM community_reports
-         WHERE status = 'active' AND expires_at > ?
-         ORDER BY created_at DESC LIMIT 5`
-      )
-      .all(nowIso) as Array<{
+    }> = [];
+    let communityReports: Array<{
       id: string;
       report_type: string;
       severity: string;
       description: string;
       area_name: string;
-    }>;
+    }> = [];
+    let matches: ReturnType<typeof findCommunityMatches> = [];
 
-    const matches = findCommunityMatches();
+    try {
+      const db = getDb();
+      const nowIso = new Date().toISOString();
+      communityPosts = db
+        .prepare(
+          `SELECT id, category, title, description, area_name
+           FROM community_posts
+           WHERE status = 'active' AND expires_at > ?
+           ORDER BY created_at DESC LIMIT 8`
+        )
+        .all(nowIso) as typeof communityPosts;
+
+      communityReports = db
+        .prepare(
+          `SELECT id, report_type, severity, description, area_name
+           FROM community_reports
+           WHERE status = 'active' AND expires_at > ?
+           ORDER BY created_at DESC LIMIT 5`
+        )
+        .all(nowIso) as typeof communityReports;
+
+      matches = findCommunityMatches();
+    } catch (err) {
+      logWarn("Community DB retrieval failed during Breathe AI request", {
+        error: err instanceof Error ? err.message : "unknown",
+      });
+    }
 
     // 3. Backend Retrieval: Optional Route Comparison
     let routeData = null;
@@ -254,17 +264,33 @@ STRICT RELIABILITY RULES:
           config: { responseMimeType: "application/json" },
         });
 
-        const rawText = response.text ?? "";
+        const rawText = (response.text ?? "")
+          .replace(/^```json\s*/i, "")
+          .replace(/^```\s*/i, "")
+          .replace(/```\s*$/i, "")
+          .trim();
         const parsedJson = JSON.parse(rawText);
         const validated = BreatheAiOutputSchema.safeParse(parsedJson);
-        if (validated.success) {
-          resultPayload = validated.data;
-          aiMode = "gemini-live";
+        if (!validated.success) {
+          logError("Gemini returned unexpected JSON schema", {
+            requestId,
+            issues: validated.error.issues.map((i) => i.message),
+          });
+          throw new GenerationError(
+            "Breathe AI received an invalid response format from Gemini. Please try again."
+          );
         }
+        resultPayload = validated.data;
+        aiMode = "gemini-live";
       } catch (err) {
-        logWarn("Gemini call failed; falling back to grounded retrieval mode", {
+        if (isAppError(err)) throw err;
+        logError("Gemini API call failed", {
+          requestId,
           error: err instanceof Error ? err.message : "unknown",
         });
+        throw new GenerationError(
+          "Breathe AI could not reach Gemini right now. Please verify GEMINI_API_KEY and try again."
+        );
       }
     }
 
