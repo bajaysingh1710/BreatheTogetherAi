@@ -250,6 +250,8 @@ export function BreatheTogetherApp() {
   async function handleLogout() {
     await fetch("/api/auth/logout", { method: "POST" });
     setUser(null);
+    void loadReports();
+    void loadCommunity(categoryFilter, coordinates.lat, coordinates.lng);
   }
 
   function handleUseMyLocation() {
@@ -1545,7 +1547,11 @@ export function BreatheTogetherApp() {
       <AuthModal
         open={authModalOpen}
         onClose={() => setAuthModalOpen(false)}
-        onAuthenticated={(u) => setUser(u)}
+        onAuthenticated={(u) => {
+          setUser(u);
+          void loadReports();
+          void loadCommunity(categoryFilter, coordinates.lat, coordinates.lng);
+        }}
       />
     </div>
   );

@@ -146,21 +146,47 @@ export async function geocodeLocation(
     query.trim()
   )}&count=1&language=en&format=json`;
 
-  const res = await fetch(url, { next: { revalidate: 300 } });
-  if (!res.ok) {
-    throw new AppError("Geocoding service unavailable", 502);
-  }
-  const json = await res.json();
-  const parsed = GeocodeResponseSchema.safeParse(json);
-  const first = parsed.success ? parsed.data.results?.[0] : undefined;
-  if (!first) {
-    throw new AppError(`Location not found: "${query}"`, 404);
+  try {
+    const res = await fetch(url, { next: { revalidate: 300 } });
+    if (res.ok) {
+      const json = await res.json();
+      const parsed = GeocodeResponseSchema.safeParse(json);
+      const first = parsed.success ? parsed.data.results?.[0] : undefined;
+      if (first) {
+        const parts = [first.name, first.admin1, first.country].filter(Boolean);
+        return {
+          name: parts.join(", "),
+          coordinates: { lat: first.latitude, lng: first.longitude },
+        };
+      }
+    }
+  } catch {
+    // Fall through to Nominatim
   }
 
-  const parts = [first.name, first.admin1, first.country].filter(Boolean);
+  // Fallback to OpenStreetMap Nominatim for landmarks, neighborhoods & streets
+  const nomUrl = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(
+    query.trim()
+  )}&format=json&limit=1`;
+  const nomRes = await fetch(nomUrl, {
+    headers: { "User-Agent": "BreatheTogetherAI/1.0 (environmental-app)" },
+    cache: "no-store",
+  });
+  if (!nomRes.ok) {
+    throw new AppError("Geocoding service unavailable", 502);
+  }
+  const nomJson = (await nomRes.json()) as Array<{
+    display_name?: string;
+    lat?: string;
+    lon?: string;
+  }>;
+  const hit = nomJson?.[0];
+  if (!hit?.lat || !hit?.lon) {
+    throw new AppError(`Location not found: "${query}"`, 404);
+  }
   return {
-    name: parts.join(", "),
-    coordinates: { lat: first.latitude, lng: first.longitude },
+    name: (hit.display_name ?? query).split(",").slice(0, 3).join(","),
+    coordinates: { lat: Number(hit.lat), lng: Number(hit.lon) },
   };
 }
 
